@@ -1,0 +1,11 @@
+# As tests/e2e/go/assets/dranet-values.yaml: the merged /sys through the
+# host-sys label and a hostPath /sys.
+podLabels:
+  nvml-mock.nvidia.com/host-sys: "true"
+extraVolumes:
+  - name: host-sys
+    hostPath:
+      path: /sys
+extraVolumeMounts:
+  - name: host-sys
+    mountPath: /sys

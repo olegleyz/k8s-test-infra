@@ -1,0 +1,5 @@
+# Ethernet on the CX8 slots, as the gpu-nic e2e's eth leg.
+nics:
+  configurations:
+    - slots: [nic0, nic1, nic2, nic3]
+      configuration: eth-multiplane

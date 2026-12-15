@@ -1,0 +1,35 @@
+# A node daemon that opts in to Mokka's merged /sys and reads it.
+# Not in kube-system: Mokka never serves the merged /sys there.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: simx-probe
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: probe
+  namespace: simx-probe
+spec:
+  selector: {matchLabels: {app: probe}}
+  template:
+    metadata:
+      labels:
+        app: probe
+        nvml-mock.nvidia.com/host-sys: "true"
+    spec:
+      hostNetwork: true
+      tolerations: [{operator: Exists}]
+      containers:
+        - name: probe
+          image: debian:bookworm-slim
+          command: ["sh", "-c", "apt-get update -qq && apt-get install -y -qq pciutils ethtool iproute2 rdma-core ibverbs-utils >/dev/null && touch /tmp/ready && sleep infinity"]
+          readinessProbe:
+            exec: {command: [test, -f, /tmp/ready]}
+            periodSeconds: 5
+          securityContext: {capabilities: {add: [NET_ADMIN]}}
+          volumeMounts:
+            - {name: host-sys, mountPath: /sys}
+      volumes:
+        - name: host-sys
+          hostPath: {path: /sys}
