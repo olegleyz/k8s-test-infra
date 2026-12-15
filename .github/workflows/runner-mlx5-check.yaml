@@ -1,7 +1,7 @@
 # Experiment (M-SimX, #1450), fork only: run Mokka's simulated NICs on runners
 # that may carry a real Mellanox VF and record what consumers see of it.
-# Several identical legs raise the odds of landing on a runner with the VF;
-# a leg without one exits early and green.
+# Runners are assigned at random and only some carry the VF, so every leg runs
+# both profiles in turn; a leg without the VF exits early and green.
 name: runner-mlx5-check
 
 on:
@@ -18,27 +18,31 @@ permissions:
 
 jobs:
   check:
-    name: ${{ matrix.profile }} try ${{ matrix.try }}
+    name: try ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [gb300, vrnvl72]
-        try: [1, 2, 3]
+        try: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
       - name: Run the checks
         env:
-          PROFILE: ${{ matrix.profile }}
           IMAGE_TAG: ${{ inputs.image_tag || 'sha-c343d55' }}
-        run: hack/runner-mlx5-check/run.sh
+        run: |
+          rc=0
+          for p in gb300 vrnvl72; do
+            PROFILE=$p OUT=$RUNNER_TEMP/out/$p hack/runner-mlx5-check/run.sh || rc=1
+            kind delete cluster --name mokka 2>/dev/null || true
+          done
+          exit $rc
       - name: Upload the captures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: runner-mlx5-${{ matrix.profile }}-${{ matrix.try }}
+          name: runner-mlx5-try-${{ matrix.try }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
