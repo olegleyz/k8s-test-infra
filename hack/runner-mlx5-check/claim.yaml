@@ -1,0 +1,44 @@
+# B7: claim the runner's real VF through dranet and see what the pod gets.
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: dranet
+spec:
+  selectors:
+    - cel:
+        expression: device.driver == "dra.net"
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: real-vf
+  namespace: simx-probe
+spec:
+  devices:
+    requests:
+      - name: nic
+        exactly:
+          deviceClassName: dranet
+          selectors:
+            - cel:
+                expression: device.attributes["dra.net"].pciAddress == "BDF"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: real-vf
+  namespace: simx-probe
+spec:
+  resourceClaims:
+    - name: nic
+      resourceClaimName: real-vf
+  containers:
+    - name: c
+      image: debian:bookworm-slim
+      command: ["sh", "-c", "apt-get update -qq && apt-get install -y -qq ibverbs-utils >/dev/null; touch /tmp/ready; sleep infinity"]
+      readinessProbe:
+        exec: {command: [test, -f, /tmp/ready]}
+        periodSeconds: 5
+      resources:
+        claims:
+          - name: nic

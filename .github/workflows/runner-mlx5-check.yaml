@@ -1,7 +1,7 @@
 # Experiment (M-SimX, #1450), fork only: run Mokka's simulated NICs on runners
 # that may carry a real Mellanox VF and record what consumers see of it.
-# Runners are assigned at random and only some carry the VF, so every leg runs
-# both profiles in turn; a leg without the VF exits early and green.
+# Runners are assigned at random and only some carry the VF, so every leg runs a
+# no-Mokka control and both profiles in turn; a leg without the VF exits early.
 name: runner-mlx5-check
 
 on:
@@ -34,7 +34,7 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag || 'sha-c343d55' }}
         run: |
           rc=0
-          for p in gb300 vrnvl72; do
+          for p in none gb300 vrnvl72; do
             PROFILE=$p OUT=$RUNNER_TEMP/out/$p hack/runner-mlx5-check/run.sh || rc=1
             kind delete cluster --name mokka 2>/dev/null || true
           done

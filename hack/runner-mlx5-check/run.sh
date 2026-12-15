@@ -65,19 +65,22 @@ set +e
 cap node/view.txt "docker exec $NODE sh -c 'ls -l /sys/class/infiniband/ /dev/infiniband; ls /sys/bus/pci/devices | cut -d: -f1 | sort | uniq -c'"
 
 # --- Mokka with its simulated NICs (gate on, profile declares NIC slots) -----
-if ! helm upgrade --install nvml-mock "$REPO/deployments/nvml-mock/helm/nvml-mock" -n mokka --create-namespace \
-    --set gpu.profile="$PROFILE" --set image.tag="$IMAGE_TAG" -f "$HERE/nics-$PROFILE.yaml" --wait --timeout 10m \
-    >"$OUT/mokka/helm.txt" 2>&1; then
-  say "- **Mokka install failed**, see mokka/helm.txt"
-  cap mokka/pods.txt 'kubectl -n mokka get pods -o wide; kubectl -n mokka describe pods'
-  cap mokka/logs.txt 'kubectl -n mokka logs ds/nvml-mock --all-containers --tail=300'
-  finish 1
+# PROFILE=none is the control: the same checks without Mokka.
+if [[ $PROFILE != none ]]; then
+  if ! helm upgrade --install nvml-mock "$REPO/deployments/nvml-mock/helm/nvml-mock" -n mokka --create-namespace \
+      --set gpu.profile="$PROFILE" --set image.tag="$IMAGE_TAG" -f "$HERE/nics-$PROFILE.yaml" --wait --timeout 10m \
+      >"$OUT/mokka/helm.txt" 2>&1; then
+    say "- **Mokka install failed**, see mokka/helm.txt"
+    cap mokka/pods.txt 'kubectl -n mokka get pods -o wide; kubectl -n mokka describe pods'
+    cap mokka/logs.txt 'kubectl -n mokka logs ds/nvml-mock --all-containers --tail=300'
+    finish 1
+  fi
+  kubectl -n mokka rollout status ds/nvml-mock --timeout=300s >/dev/null 2>&1
+  kubectl -n mokka port-forward ds/nvml-mock 19091:9091 >/dev/null 2>&1 &
+  PF=$!; sleep 3
+  cap mokka/readyz.txt 'curl -s localhost:19091/readyz?verbose; echo; curl -s localhost:19091/readyz; echo; curl -s localhost:19091/stagedz; echo'
+  kill $PF 2>/dev/null
 fi
-kubectl -n mokka rollout status ds/nvml-mock --timeout=300s >/dev/null 2>&1
-kubectl -n mokka port-forward ds/nvml-mock 19091:9091 >/dev/null 2>&1 &
-PF=$!; sleep 3
-cap mokka/readyz.txt 'curl -s localhost:19091/readyz?verbose; echo; curl -s localhost:19091/readyz; echo; curl -s localhost:19091/stagedz; echo'
-kill $PF 2>/dev/null
 
 # --- dranet v1.5.0 with the merged /sys, then the probe ----------------------
 helm upgrade --install dranet oci://registry.k8s.io/networking/charts/dranet --version v1.5.0 \
@@ -105,6 +108,17 @@ kubectl get resourceslices -o json >"$OUT/dranet/resourceslices.json" 2>&1
 jq -r '.items[] | select(.spec.driver=="dra.net") | .spec.devices[] | [.name, (.attributes["dra.net/pciAddress"].string // "-"), (.attributes["dra.net/rdma"].bool // "-"), (.attributes["dra.net/ifName"].string // "-"), (.attributes["resource.kubernetes.io/numaNode"].int // "-")] | @tsv' \
   "$OUT/dranet/resourceslices.json" >"$OUT/dranet/devices.tsv" 2>&1
 
+# --- B7: claim the real VF through dranet ------------------------------------
+mkdir -p "$OUT/claim"
+sed "s/BDF/${BDFS[0]}/" "$HERE/claim.yaml" | kubectl apply -f - >"$OUT/claim/apply.txt" 2>&1
+kubectl -n simx-probe wait --for=condition=ready pod/real-vf --timeout=240s >"$OUT/claim/wait.txt" 2>&1
+C=(kubectl -n simx-probe exec real-vf --)
+cap claim/status.txt 'kubectl -n simx-probe get pod real-vf -o wide; kubectl -n simx-probe get resourceclaim real-vf -o yaml; kubectl -n simx-probe describe pod real-vf | tail -25'
+cap claim/dev-infiniband.txt "${C[*]} ls -l /dev/infiniband"
+cap claim/infiniband.txt "${C[*]} sh -c 'ls -l /sys/class/infiniband/; for d in /sys/class/infiniband/*; do echo \"\$(basename \$d) -> \$(readlink \$d)\"; done'"
+cap claim/ibv.txt "${C[*]} sh -c 'ibv_devices; ibv_devinfo'"
+cap claim/dranet-logs.txt 'kubectl -n dranet logs ds/dranet --all-containers --tail=200'
+
 # --- Verdicts ----------------------------------------------------------------
 say ""
 say "| # | Check | Result |"
@@ -128,13 +142,16 @@ for k in "${!HOST_RDMA[@]}"; do
   b4+="\`$k\`: probe $pv, dranet $dv; "
 done
 say "| B4 | Host RDMA names in served views | $b4 |"
-say "| B5 | dranet /dev/infiniband | \`$(sed -n '/dev\/infiniband/,/sys\/class/p' "$OUT/dranet/view.txt" | grep -E '^c' | awk '{print $5$6, $NF}' | tr '\n' ' ')\` |"
+say "| B5 | dranet /dev/infiniband | \`$(sed -n '/dev\/infiniband/,/sys\/class/p' "$OUT/dranet/view.txt" | grep -E '^c[rwx-]{9}' | awk '{print $5$6, $NF}' | tr '\n' ' ')\` |"
 b6=""
 for x in "${BDFS[@]}"; do
   row=$(awk -F'\t' -v b="$x" '$2==b' "$OUT/dranet/devices.tsv")
   b6+="\`$x\`: ${row:-not published}; "
 done
 say "| B6 | dranet ResourceSlice (name, pci, rdma, ifName, numa) | ${b6//$'\t'/ / } |"
+b7=$(grep -E '^c[rwx-]{9}' "$OUT/claim/dev-infiniband.txt" | awk '{print $5$6, $NF}' | tr '\n' ' ')
+ibv=$(grep -E 'hca_id|state:|Failed|No IB|HCAs found|Couldn' "$OUT/claim/ibv.txt" | head -4 | tr '\n' ' ')
+say "| B7 | Pod claiming the real VF | ready: $(grep -q 'condition met' "$OUT/claim/wait.txt" && echo yes || echo no); /dev/infiniband: \`${b7:-none}\`; ibv: ${ibv:-none} |"
 say ""
 say "dranet publishes $(wc -l <"$OUT/dranet/devices.tsv") devices; probe sees $(grep -c . "$OUT/probe/lspci-mellanox.txt") Mellanox lines (incl. the command)."
 finish 0
